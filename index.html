@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>물체 지우개 (배경 자동 생성)</title>
+<style>
+  body {
+    font-family: "Malgun Gothic", sans-serif;
+    max-width: 900px;
+    margin: 30px auto;
+    padding: 0 20px;
+    background: #f6f6f8;
+    color: #222;
+  }
+  h1 { font-size: 22px; }
+  .box {
+    background: #fff;
+    border: 1px solid #ddd;
+    border-radius: 8px;
+    padding: 20px;
+    margin-bottom: 20px;
+  }
+  label { display: block; margin-bottom: 6px; font-weight: bold; }
+  #canvasWrap {
+    position: relative;
+    display: inline-block;
+    max-width: 100%;
+  }
+  canvas {
+    max-width: 100%;
+    display: block;
+    border: 1px solid #ccc;
+  }
+  #maskCanvas {
+    position: absolute;
+    top: 0;
+    left: 0;
+    cursor: crosshair;
+    touch-action: none;
+  }
+  .controls-row { display: flex; gap: 20px; flex-wrap: wrap; align-items: center; margin: 10px 0; }
+  .controls-row > div { display: flex; align-items: center; gap: 8px; }
+  input[type=range] { width: 150px; }
+  button {
+    background: #4a6cf7;
+    color: white;
+    border: none;
+    padding: 10px 20px;
+    font-size: 15px;
+    border-radius: 6px;
+    cursor: pointer;
+    margin-right: 8px;
+  }
+  button.secondary { background: #888; }
+  button:disabled { background: #aaa; cursor: not-allowed; }
+  button:hover:not(:disabled) { filter: brightness(0.92); }
+  #progressWrap {
+    width: 100%;
+    background: #eee;
+    border-radius: 6px;
+    overflow: hidden;
+    height: 18px;
+    margin-top: 10px;
+    display: none;
+  }
+  #progressBar {
+    height: 100%;
+    width: 0%;
+    background: #4a6cf7;
+    transition: width 0.1s;
+  }
+  #statusText { font-size: 13px; color: #555; margin-top: 6px; }
+  .hint { font-size: 13px; color: #777; margin-top: 4px; }
+  #downloadLink {
+    display: none;
+    margin-top: 12px;
+    text-decoration: none;
+    background: #22a06b;
+    color: white;
+    padding: 10px 20px;
+    border-radius: 6px;
+  }
+</style>
+</head>
+<body>
+
+<h1>🧹 물체 지우개 (Content-Aware Fill)</h1>
+<p>이미지를 업로드하고, 지우고 싶은 물체 위를 <b>브러시로 칠하세요</b>(빨간색 표시). 주변 배경의 텍스처를 찾아 자동으로 자연스럽게 채워줍니다.</p>
+
+<div class="box">
+  <label>1. 이미지 업로드</label>
+  <input type="file" id="imgInput" accept="image/*">
+
+  <div id="canvasWrap" style="margin-top:14px;">
+    <canvas id="baseCanvas"></canvas>
+    <canvas id="maskCanvas"></canvas>
+  </div>
+
+  <div class="controls-row">
+    <div>
+      <label style="margin:0;">브러시 크기</label>
+      <input type="range" id="brushSize" min="5" max="150" value="35">
+      <span id="brushSizeVal">35</span>px
+    </div>
+    <button class="secondary" id="clearMaskBtn" type="button">마스크 지우기</button>
+  </div>
+  <div class="hint">💡 마우스(또는 터치)로 드래그해서 지울 영역을 칠하세요. 여러 번 나눠 칠해도 됩니다.</div>
+</div>
+
+<div class="box">
+  <div class="controls-row">
+    <div>
+      <label style="margin:0;">패치 크기</label>
+      <input type="range" id="patchSize" min="5" max="15" step="2" value="9">
+      <span id="patchSizeVal">9</span>px
+    </div>
+    <div>
+      <label style="margin:0;">검색 반경</label>
+      <input type="range" id="searchRadius" min="15" max="100" value="45">
+      <span id="searchRadiusVal">45</span>px
+    </div>
+  </div>
+  <div class="hint">패치 크기가 클수록 큰 무늬 표현이 좋아지지만 느려집니다. 검색 반경이 클수록 더 넓은 영역에서 비슷한 텍스처를 찾지만 느려집니다.</div>
+  <br>
+  <button id="runBtn">✨ 지우고 배경 채우기</button>
+  <div id="progressWrap"><div id="progressBar"></div></div>
+  <div id="statusText"></div>
+</div>
+
+<div class="box" id="resultBox" style="display:none;">
+  <label>결과</label>
+  <canvas id="resultCanvas" style="max-width:100%; border:1px solid #ccc;"></canvas>
+  <br>
+  <a id="downloadLink" download="object_removed.png">⬇️ 결과 이미지 다운로드</a>
+</div>
+
+<script>
+const imgInput = document.getElementById('imgInput');
+const baseCanvas = document.getElementById('baseCanvas');
+const maskCanvas = document.getElementById('maskCanvas');
+const resultCanvas = document.getElementById('resultCanvas');
+const runBtn = document.getElementById('runBtn');
+const clearMaskBtn = document.getElementById('clearMaskBtn');
+const progressWrap = document.getElementById('progressWrap');
+const progressBar = document.getElementById('progressBar');
+const statusText = document.getElementById('statusText');
+const resultBox = document.getElementById('resultBox');
+const downloadLink = document.getElementById('downloadLink');
+
+const brushSizeInput = document.getElementById('brushSize');
+const brushSizeVal = document.getElementById('brushSizeVal');
+const patchSizeInput = document.getElementById('patchSize');
+const patchSizeVal = document.getElementById('patchSizeVal');
+const searchRadiusInput = document.getElementById('searchRadius');
+const searchRadiusVal = document.getElementById('searchRadiusVal');
+
+brushSizeInput.addEventListener('input', () => brushSizeVal.textContent = brushSizeInput.value);
+patchSizeInput.addEventListener('input', () => patchSizeVal.textContent = patchSizeInput.value);
+searchRadiusInput.addEventListener('input', () => searchRadiusVal.textContent = searchRadiusInput.value);
+
+let baseCtx, maskCtx;
+let drawing = false;
+let hasImage = false;
+
+// ---------------------------------------------
+// 이미지 업로드 & 캔버스 초기화
+// ---------------------------------------------
+imgInput.addEventListener('change', () => {
+  const file = imgInput.files[0];
+  if (!file) return;
+  const img = new Image();
+  img.onload = () => {
+    baseCanvas.width = img.width;
+    baseCanvas.height = img.height;
+    maskCanvas.width = img.width;
+    maskCanvas.height = img.height;
+
+    baseCtx = baseCanvas.getContext('2d');
+    maskCtx = maskCanvas.getContext('2d');
+    baseCtx.drawImage(img, 0, 0);
+    maskCtx.clearRect(0, 0, img.width, img.height);
+
+    hasImage = true;
+    resultBox.style.display = 'none';
+  };
+  img.src = URL.createObjectURL(file);
+});
+
+clearMaskBtn.addEventListener('click', () => {
+  if (!hasImage) return;
+  maskCtx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
+});
+
+// ---------------------------------------------
+// 브러시로 마스크 그리기 (마우스 + 터치 지원)
+// ---------------------------------------------
+function getCanvasPos(e) {
+  const rect = maskCanvas.getBoundingClientRect();
+  const scaleX = maskCanvas.width / rect.width;
+  const scaleY = maskCanvas.height / rect.height;
+  const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+  const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+  return { x: (clientX - rect.left) * scaleX, y: (clientY - rect.top) * scaleY };
+}
+
+function paintAt(pos) {
+  const r = parseInt(brushSizeInput.value);
+  maskCtx.fillStyle = 'rgba(255,0,0,0.55)';
+  maskCtx.beginPath();
+  maskCtx.arc(pos.x, pos.y, r / 2, 0, Math.PI * 2);
+  maskCtx.fill();
+}
+
+function startDraw(e) {
+  if (!hasImage) return;
+  drawing = true;
+  paintAt(getCanvasPos(e));
+  e.preventDefault();
+}
+function moveDraw(e) {
+  if (!drawing) return;
+  paintAt(getCanvasPos(e));
+  e.preventDefault();
+}
+function endDraw(e) {
+  drawing = false;
+}
+
+maskCanvas.addEventListener('mousedown', startDraw);
+maskCanvas.addEventListener('mousemove', moveDraw);
+window.addEventListener('mouseup', endDraw);
+
+maskCanvas.addEventListener('touchstart', startDraw, { passive: false });
+maskCanvas.addEventListener('touchmove', moveDraw, { passive: false });
+window.addEventListener('touchend', endDraw);
+
+// ---------------------------------------------
+// UI 멈춤 방지용 양보 함수
+// ---------------------------------------------
+function yieldToUI() {
+  return new Promise(resolve => setTimeout(resolve, 0));
+}
+
+// ---------------------------------------------
+// 패치 기반 텍스처 합성 (물체 제거 + 배경 채우기)
+// ---------------------------------------------
+async function removeObject() {
+  if (!hasImage) {
+    alert('먼저 이미지를 업로드해주세요.');
+    return;
+  }
+
+  const width = baseCanvas.width;
+  const height = baseCanvas.height;
+  const N = width * height;
+
+  const srcData = baseCtx.getImageData(0, 0, width, height);
+  const maskData = maskCtx.getImageData(0, 0, width, height);
+
+  // 마스크(빨간 브러시)의 알파값으로 "지울 영역" 판정
+  const hole = new Uint8Array(N);
+  let holeCount = 0;
+  for (let i = 0; i < N; i++) {
+    if (maskData.data[i * 4 + 3] > 30) {
+      hole[i] = 1;
+      holeCount++;
+    }
+  }
+
+  if (holeCount === 0) {
+    alert('지울 영역을 브러시로 먼저 칠해주세요.');
+    return;
+  }
+
+  runBtn.disabled = true;
+  progressWrap.style.display = 'block';
+  progressBar.style.width = '0%';
+  statusText.textContent = '준비 중...';
+  resultBox.style.display = 'none';
+  await yieldToUI();
+
+  // R, G, B 작업 배열 (원본값으로 초기화)
+  const R = new Float32Array(N);
+  const G = new Float32Array(N);
+  const B = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    R[i] = srcData.data[i * 4];
+    G[i] = srcData.data[i * 4 + 1];
+    B[i] = srcData.data[i * 4 + 2];
+  }
+
+  // filled: 이미 "알고 있는" 픽셀(원본 정상 픽셀 + 이미 채워진 픽셀)
+  const filled = new Uint8Array(N);
+  for (let i = 0; i < N; i++) filled[i] = hole[i] ? 0 : 1;
+
+  // 소스 패치 유효성 검사를 빠르게 하기 위한 hole 누적합(적분 이미지)
+  const holeSum = new Int32Array((width + 1) * (height + 1));
+  const sumW = width + 1;
+  for (let y = 0; y < height; y++) {
+    let rowSum = 0;
+    for (let x = 0; x < width; x++) {
+      rowSum += hole[y * width + x];
+      holeSum[(y + 1) * sumW + (x + 1)] = holeSum[y * sumW + (x + 1)] + rowSum;
+    }
+  }
+  function rectHoleSum(y0, x0, y1, x1) {
+    return holeSum[(y1 + 1) * sumW + (x1 + 1)] - holeSum[y0 * sumW + (x1 + 1)]
+         - holeSum[(y1 + 1) * sumW + x0] + holeSum[y0 * sumW + x0];
+  }
+
+  const patchSize = parseInt(patchSizeInput.value);
+  const half = Math.floor(patchSize / 2);
+  const searchRadius = parseInt(searchRadiusInput.value);
+  const searchStride = patchSize <= 7 ? 2 : 3;
+
+  function isValidSourceCenter(cy, cx) {
+    const y0 = cy - half, y1 = cy + half;
+    const x0 = cx - half, x1 = cx + half;
+    if (y0 < 0 || x0 < 0 || y1 >= height || x1 >= width) return false;
+    return rectHoleSum(y0, x0, y1, x1) === 0;
+  }
+
+  let remaining = holeCount;
+  const initialHoleCount = holeCount;
+  let processedSinceYield = 0;
+  let safetyRounds = 0;
+  const maxRounds = width + height;
+
+  while (remaining > 0 && safetyRounds < maxRounds) {
+    safetyRounds++;
+
+    const frontier = [];
+    for (let y = 0; y < height; y++) {
+      const rowBase = y * width;
+      for (let x = 0; x < width; x++) {
+        const i = rowBase + x;
+        if (hole[i] && !filled[i]) {
+          if (
+            (y > 0 && filled[i - width]) ||
+            (y < height - 1 && filled[i + width]) ||
+            (x > 0 && filled[i - 1]) ||
+            (x < width - 1 && filled[i + 1])
+          ) {
+            frontier.push(i);
+          }
+        }
+      }
+    }
+
+    if (frontier.length === 0) break;
+
+    for (const p of frontier) {
+      if (filled[p]) continue;
+
+      const ty = Math.floor(p / width);
+      const tx = p % width;
+
+      const knownOffsets = [];
+      for (let dy = -half; dy <= half; dy++) {
+        const yy = ty + dy;
+        if (yy < 0 || yy >= height) continue;
+        for (let dx = -half; dx <= half; dx++) {
+          const xx = tx + dx;
+          if (xx < 0 || xx >= width) continue;
+          const ni = yy * width + xx;
+          if (filled[ni]) knownOffsets.push([dy, dx, ni]);
+        }
+      }
+
+      let bestScore = Infinity;
+      let bestCY = -1, bestCX = -1;
+      const y0 = Math.max(half, ty - searchRadius);
+      const y1 = Math.min(height - 1 - half, ty + searchRadius);
+      const x0 = Math.max(half, tx - searchRadius);
+      const x1 = Math.min(width - 1 - half, tx + searchRadius);
+
+      for (let sy = y0; sy <= y1; sy += searchStride) {
+        for (let sx = x0; sx <= x1; sx += searchStride) {
+          if (!isValidSourceCenter(sy, sx)) continue;
+          let score = 0;
+          for (let k = 0; k < knownOffsets.length; k++) {
+            const dy = knownOffsets[k][0], dx = knownOffsets[k][1], ni = knownOffsets[k][2];
+            const si = (sy + dy) * width + (sx + dx);
+            const dr = R[ni] - R[si];
+            const dg = G[ni] - G[si];
+            const db = B[ni] - B[si];
+            score += dr * dr + dg * dg + db * db;
+          }
+          if (score < bestScore) {
+            bestScore = score;
+            bestCY = sy;
+            bestCX = sx;
+          }
+        }
+      }
+
+      if (bestCY >= 0) {
+        for (let dy = -half; dy <= half; dy++) {
+          const yy = ty + dy;
+          if (yy < 0 || yy >= height) continue;
+          for (let dx = -half; dx <= half; dx++) {
+            const xx = tx + dx;
+            if (xx < 0 || xx >= width) continue;
+            const ni = yy * width + xx;
+            if (hole[ni] && !filled[ni]) {
+              const si = (bestCY + dy) * width + (bestCX + dx);
+              R[ni] = R[si];
+              G[ni] = G[si];
+              B[ni] = B[si];
+              filled[ni] = 1;
+              remaining--;
+            }
+          }
+        }
+      } else {
+        let sumR = 0, sumG = 0, sumB = 0, cnt = 0;
+        if (ty > 0 && filled[p - width]) { sumR += R[p - width]; sumG += G[p - width]; sumB += B[p - width]; cnt++; }
+        if (ty < height - 1 && filled[p + width]) { sumR += R[p + width]; sumG += G[p + width]; sumB += B[p + width]; cnt++; }
+        if (tx > 0 && filled[p - 1]) { sumR += R[p - 1]; sumG += G[p - 1]; sumB += B[p - 1]; cnt++; }
+        if (tx < width - 1 && filled[p + 1]) { sumR += R[p + 1]; sumG += G[p + 1]; sumB += B[p + 1]; cnt++; }
+        if (cnt > 0) {
+          R[p] = sumR / cnt; G[p] = sumG / cnt; B[p] = sumB / cnt;
+        }
+        filled[p] = 1;
+        remaining--;
+      }
+
+      processedSinceYield++;
+      if (processedSinceYield >= 60) {
+        processedSinceYield = 0;
+        const pct = Math.round(((initialHoleCount - remaining) / initialHoleCount) * 100);
+        progressBar.style.width = pct + '%';
+        statusText.textContent = `배경 합성 중... (${initialHoleCount - remaining} / ${initialHoleCount})`;
+        await yieldToUI();
+      }
+    }
+  }
+
+  progressBar.style.width = '100%';
+  statusText.textContent = '결과 이미지 생성 중...';
+  await yieldToUI();
+
+  const outData = baseCtx.createImageData(width, height);
+  for (let i = 0; i < N; i++) {
+    outData.data[i * 4] = Math.min(255, Math.max(0, Math.round(R[i])));
+    outData.data[i * 4 + 1] = Math.min(255, Math.max(0, Math.round(G[i])));
+    outData.data[i * 4 + 2] = Math.min(255, Math.max(0, Math.round(B[i])));
+    outData.data[i * 4 + 3] = 255;
+  }
+
+  resultCanvas.width = width;
+  resultCanvas.height = height;
+  const resultCtx = resultCanvas.getContext('2d');
+  resultCtx.putImageData(outData, 0, 0);
+
+  downloadLink.href = resultCanvas.toDataURL('image/png');
+  downloadLink.style.display = 'inline-block';
+  resultBox.style.display = 'block';
+
+  statusText.textContent = '✅ 완료!';
+  runBtn.disabled = false;
+}
+
+runBtn.addEventListener('click', removeObject);
+</script>
+
+</body>
+</html>
